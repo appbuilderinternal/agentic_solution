@@ -1,0 +1,31 @@
+# Tunables for the progressive-profiling lab.
+source:
+  catalog: pet_personalization
+  schema: bronze
+
+target:                      # separate from the main suite's `agents` schema, so lab runs never touch it
+  catalog: pet_personalization
+  schema: profiling_lab      # created on first write
+
+llm:
+  provider: databricks
+  chat_model: databricks-gpt-5-4-mini
+  vision_model: databricks-gpt-5-4-mini
+  temperature: 0.2
+  max_retries: 3
+  timeout_s: 60
+  token_refresh_minutes: 30   # runtime tokens are short-lived; the client re-resolves after this
+  databricks:
+    host: null                # null = auto-detect
+    token_secret_scope: pet360
+    token_secret_key: databricks_pat
+
+app:                          # Databricks App (app.py)
+  warehouse_id: f730eb1dd13384b0   # Serverless Starter Warehouse; used when the app has no sql-warehouse resource
+
+runtime:
+  llm_batch_limit: 20         # max LLM calls per capability per run - raise freely while experimenting
+
+profiling:
+  vision_accept_confidence: 0.80
+  image_volume: /Volumes/pet_personalization/bronze/image_repo   # drop pet photos here for vision testing

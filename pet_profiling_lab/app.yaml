@@ -1,0 +1,11 @@
+# Databricks App entry point (deployed from the lab root, so profiling/ and settings.yaml ship with it).
+# Warehouse: settings.yaml app.warehouse_id. To use an app resource instead, add a SQL warehouse
+# resource with key `sql-warehouse` and uncomment the two lines below.
+command: ['streamlit', 'run', 'app.py']
+env:
+  # - name: 'DATABRICKS_WAREHOUSE_ID'
+  #   valueFrom: 'sql-warehouse'
+  - name: 'STREAMLIT_GATHER_USAGE_STATS'
+    value: 'false'
+  - name: 'STREAMLIT_SERVER_ENABLE_XSRF_PROTECTION'
+    value: 'false'                     # file uploads behind the Apps proxy; the app is already behind workspace auth
