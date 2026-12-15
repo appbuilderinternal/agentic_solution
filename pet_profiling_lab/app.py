@@ -1,10 +1,11 @@
 """Pet Profile Enrichment - Databricks App (Streamlit).
 
-Scenario: a customer-care / CRM user enters a pet id, sees how complete that pet's
-profile is and what is missing, uploads a photo of the pet, and the vision model
-proposes the missing attributes (species, breed, size, approximate age). The app shows
-the completion score before -> after and the next question to ask; the proposal and
-the photo can be saved for the batch pipeline.
+Scenario: a customer-care / CRM user picks a customer by email (demo stand-in for a
+login), sees the customer's details and every linked pet with its profile completion,
+chooses a pet, uploads a photo, and the vision model proposes the missing attributes
+(species, breed, size, approximate age). The app shows the completion score
+before -> after and the next question to ask; the proposal and the photo can be saved
+for the batch pipeline (profiling_lab.profile_enrichment_proposals + image volume).
 
 UI only - the logic is profiling/agent.py, data access is profiling/utils.py.
 """
@@ -29,6 +30,43 @@ VOLUME = SETTINGS["profiling"]["image_volume"]
 @st.cache_resource
 def get_llm():
     return utils.LLMClient(SETTINGS)
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def load_customer_emails() -> list[str]:
+    """Emails of CRM customers that have at least one linked pet (dropdown options)."""
+    rows = utils.sql_query(WAREHOUSE_ID, f"""
+        SELECT a.Email
+        FROM {SOURCE}.apps_crm_customer a
+        WHERE a.Email IS NOT NULL
+          AND EXISTS (SELECT 1 FROM {SOURCE}.customer_pet_master c WHERE c.CUSTOMER_EID = a.EID)
+        ORDER BY a.Email""")
+    return [r["Email"] for r in rows]
+
+
+def load_customer(email: str) -> dict | None:
+    rows = utils.sql_query(WAREHOUSE_ID, f"""
+        SELECT a.EID, a.LoyaltyNbr, a.PersonId, a.FirstName, a.LastName, a.Email, a.Gender,
+               CAST(a.BirthDate AS STRING) AS BirthDate, a.ProfileCompletedFlag, a.OnlineProfileFlag,
+               a.MobileAppUserFlag
+        FROM {SOURCE}.apps_crm_customer a
+        WHERE lower(a.Email) = lower(:email)
+        LIMIT 1""", {"email": email})
+    return rows[0] if rows else None
+
+
+def load_customer_pets(eid: int) -> list[dict]:
+    """Every pet linked to the customer, with its batch completion score (if scored)."""
+    return utils.sql_query(WAREHOUSE_ID, f"""
+        SELECT m.PET_ID AS pet_id, m.PET_NM AS pet_name, c.species, c.breed,
+               c.completion_score, array_join(c.missing_attributes, ', ') AS missing_attributes,
+               c.next_question,
+               CASE WHEN coalesce(m.PET_DECEASED_IND, 0) = 1 THEN 'Deceased'
+                    WHEN c.pet_id IS NULL THEN 'Not scored' ELSE 'Active' END AS status
+        FROM {SOURCE}.customer_pet_master m
+        LEFT JOIN {TARGET}.pet_profile_completeness c ON c.pet_id = m.PET_ID
+        WHERE m.CUSTOMER_EID = CAST(:eid AS BIGINT)
+        ORDER BY c.completion_score ASC NULLS LAST, m.PET_ID""", {"eid": eid})
 
 
 def load_pet(pet_id: int) -> dict | None:
@@ -81,25 +119,63 @@ def save_proposal(pet_id: int, image: bytes, filename: str, result: dict) -> str
 # ---------------- page ----------------
 
 st.title("Pet Profile Enrichment")
-st.caption("Look up a pet, upload a photo, and let the vision model fill the gaps in its profile.")
+st.caption("Select a customer, pick one of their pets, upload a photo, and let the vision model "
+           "fill the gaps in its profile.")
 
 if not WAREHOUSE_ID:
     st.error("No SQL warehouse configured - add the `sql-warehouse` app resource or set app.warehouse_id "
              "in settings.yaml.")
     st.stop()
 
-with st.form("lookup"):
-    pet_id = st.number_input("Pet ID", min_value=1, step=1, value=261)
-    if st.form_submit_button("Look up pet"):
-        with st.spinner("Loading profile..."):
-            st.session_state.pet = load_pet(int(pet_id))
-        st.session_state.pop("result", None)
-        if st.session_state.pet is None:
-            st.warning(f"Pet {int(pet_id)} not found in {TARGET}.pet_profile_completeness.")
+# --- 1. customer (demo login: pick an email) ---
+emails = load_customer_emails()
+email = st.selectbox("Customer email", emails, index=None, placeholder="Select a customer email...")
+if not email:
+    st.stop()
+
+customer = load_customer(email)
+if not customer:
+    st.warning(f"No CRM customer found for {email}.")
+    st.stop()
+
+st.subheader(f"{customer['FirstName'] or ''} {customer['LastName'] or ''}".strip() or email)
+d1, d2, d3, d4 = st.columns(4)
+d1.metric("Customer EID", customer["EID"])
+d2.metric("Loyalty number", customer["LoyaltyNbr"] or "-")
+d3.metric("Person ID", customer["PersonId"] or "-")
+d4.metric("Treats profile complete", "Yes" if customer["ProfileCompletedFlag"] == "true" else "No")
+st.caption(f"Gender: {customer['Gender'] or '-'} | Birth date: {customer['BirthDate'] or '-'} | "
+           f"Online profile: {customer['OnlineProfileFlag'] or '-'} | App user: {customer['MobileAppUserFlag'] or '-'}")
+
+# --- 2. linked pets and their completion ---
+pets = load_customer_pets(int(customer["EID"]))
+st.markdown(f"**Linked pets ({len(pets)})**")
+st.dataframe(
+    [{"pet id": p["pet_id"], "name": p["pet_name"], "species": p["species"], "breed": p["breed"],
+      "completion %": int(p["completion_score"]) if p["completion_score"] else None,
+      "missing": p["missing_attributes"], "status": p["status"]} for p in pets],
+    hide_index=True, use_container_width=True,
+    column_config={"completion %": st.column_config.ProgressColumn(min_value=0, max_value=100, format="%d%%")})
+
+scored = {int(p["pet_id"]): p for p in pets if p["status"] == "Active"}
+if not scored:
+    st.info("This customer has no active, scored pets to enrich.")
+    st.stop()
+pet_id = st.selectbox(
+    "Pet to enrich", list(scored),
+    format_func=lambda i: f"{i} - {scored[i]['pet_name'] or 'Unnamed'} ({scored[i]['completion_score']}%)")
+
+if st.session_state.get("pet_id") != pet_id:  # new pet selected -> reload and clear the old result
+    st.session_state.pet_id = pet_id
+    st.session_state.pet = load_pet(pet_id)
+    st.session_state.pop("result", None)
 
 row = st.session_state.get("pet")
 if not row:
+    st.warning(f"Pet {pet_id} not found in {TARGET}.pet_profile_completeness.")
     st.stop()
+
+st.divider()
 
 profile = to_profile(row)
 left, right = st.columns(2, gap="large")
