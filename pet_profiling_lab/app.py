@@ -98,8 +98,9 @@ def behavior_section(eid: int) -> None:
     if not b:
         st.info(f"No transactions for this customer in {TARGET}.customer_behavior.")
         return
-    m1, m2, m3, m4, m5 = st.columns(5)
-    m1.metric("Persona", b["persona"])
+    # st.metric truncates long values, so free-text labels (persona can be LLM-written) go in markdown
+    st.markdown(f"Persona: **{b['persona']}**")
+    m2, m3, m4, m5 = st.columns(4)
     m2.metric("Purchases", b["txn_cnt"])
     m3.metric("Lifetime spend", f"${float(b['net_sales_amt']):,.2f}")
     m4.metric("Days since last purchase", b["days_since_last_txn"])
