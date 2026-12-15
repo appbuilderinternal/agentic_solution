@@ -29,3 +29,15 @@ runtime:
 profiling:
   vision_accept_confidence: 0.80
   image_volume: /Volumes/pet_personalization/bronze/image_repo   # drop pet photos here for vision testing
+
+transaction:                  # transaction-pattern (behavioural insights) agent - transaction/
+  as_of_date: null            # null = today; set YYYY-MM-DD to replay a past date
+  premium_share: 0.5          # share of food spend on premium items -> Premium Buyer / Health Focused
+  natural_share: 0.75         # share of food spend on natural items -> Organic/Natural Buyer (bronze avg is ~0.61)
+  deal_seeker_discount_share: 0.10
+  service_oriented_min_txn: 3 # grooming + hotel + training visits
+  brand_loyal_share: 0.6      # top brand share of merchandise spend
+  lapse_min_days: 60          # lapse = no purchase for max(this, 2 x usual interval)
+  replenishment_window_days: 7
+  high_value_amt: 1000        # lifetime spend that makes a lapse alert high severity
+  min_cross_sell_likelihood: 0.5

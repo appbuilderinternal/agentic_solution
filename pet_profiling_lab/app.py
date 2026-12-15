@@ -9,6 +9,7 @@ for the batch pipeline (profiling_lab.profile_enrichment_proposals + image volum
 
 UI only - the logic is profiling/agent.py, data access is profiling/utils.py.
 """
+import json
 import os
 
 import streamlit as st
@@ -16,6 +17,7 @@ import streamlit as st
 from profiling import utils
 from profiling.agent import enrich_from_image, next_question_for
 from profiling.models import ATTRIBUTES, PetProfile
+from transaction.agent import insight_for
 
 st.set_page_config(page_title="Pet Profile Enrichment", layout="wide")
 
@@ -67,6 +69,77 @@ def load_customer_pets(eid: int) -> list[dict]:
         LEFT JOIN {TARGET}.pet_profile_completeness c ON c.pet_id = m.PET_ID
         WHERE m.CUSTOMER_EID = CAST(:eid AS BIGINT)
         ORDER BY c.completion_score ASC NULLS LAST, m.PET_ID""", {"eid": eid})
+
+
+def load_behavior(eid: int) -> dict | None:
+    """The customer's row from the transaction agent's batch output."""
+    rows = utils.sql_query(WAREHOUSE_ID, f"""
+        SELECT * EXCEPT (_generated_ts) FROM {TARGET}.customer_behavior
+        WHERE customer_eid = CAST(:eid AS BIGINT) LIMIT 1""", {"eid": eid})
+    return rows[0] if rows else None
+
+
+def load_alerts(eid: int) -> list[dict]:
+    return utils.sql_query(WAREHOUSE_ID, f"""
+        SELECT alert_type, severity, title, detail, recommended_action, likelihood
+        FROM {TARGET}.customer_alerts
+        WHERE customer_eid = CAST(:eid AS BIGINT)
+        ORDER BY CASE severity WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, alert_type""", {"eid": eid})
+
+
+def as_list(v) -> list:
+    return json.loads(v) if isinstance(v, str) else (v or [])
+
+
+def behavior_section(eid: int) -> None:
+    """Transaction-pattern agent output: persona, behaviour metrics, opportunities and alerts."""
+    st.markdown("### Behaviour and alerts")
+    b = load_behavior(eid)
+    if not b:
+        st.info(f"No transactions for this customer in {TARGET}.customer_behavior.")
+        return
+    m1, m2, m3, m4, m5 = st.columns(5)
+    m1.metric("Persona", b["persona"])
+    m2.metric("Purchases", b["txn_cnt"])
+    m3.metric("Lifetime spend", f"${float(b['net_sales_amt']):,.2f}")
+    m4.metric("Days since last purchase", b["days_since_last_txn"])
+    m5.metric("Preferred channel", b["preferred_channel"] or "-")
+    st.caption(f"Preference: {b['preference']} | Behaviour: {b['behavior']} | Top brand: {b['top_brand'] or '-'} | "
+               f"Grooming {b['grooming_txn_cnt']} / PetsHotel {b['hotel_txn_cnt']} / Training {b['training_txn_cnt']} "
+               f"visits | Vet linked: {'Yes' if b['vet_ind'] == '1' else 'No'}")
+    tags = as_list(b["preference_tags"])
+    if tags:
+        st.markdown("Preference tags: " + "  ".join(f"`{t}`" for t in tags))
+    if b["cross_sell_opportunity"]:
+        st.markdown(f"Cross-sell opportunity: **{b['cross_sell_opportunity']}** "
+                    f"(likelihood {float(b['likelihood']):.0%}, rule-based)")
+    st.info(f"Insight ({b['insight_source']}): {b['insight']}")
+
+    alerts = load_alerts(eid)
+    st.markdown(f"**Alerts ({len(alerts)})**")
+    show = {"high": st.error, "medium": st.warning, "low": st.info}
+    for a in alerts:
+        lk = f" - likelihood {float(a['likelihood']):.0%}" if a["likelihood"] else ""
+        show.get(a["severity"], st.info)(
+            f"**{a['title']}** ({a['severity']}{lk})  \n{a['detail']}  \nAction: {a['recommended_action']}")
+    if not alerts:
+        st.success("No open alerts for this customer.")
+
+    if st.button("Generate live insight"):
+        llm = get_llm()
+        if not llm.enabled:
+            st.error("LLM endpoint unavailable.")
+        else:
+            with st.spinner("Asking the insight generator..."):
+                try:
+                    out = insight_for(llm, b)
+                    st.success(f"**{out.persona}** - {out.behavior or ''}  \n{out.insight}  \n"
+                               f"Cross-sell: {out.cross_sell_opportunity or 'none'} "
+                               f"(likelihood {out.likelihood:.0%})")
+                except utils.LLMBlocked as e:
+                    st.error(f"Blocked by an AI Gateway guardrail: {e}")
+                except Exception as e:  # noqa: BLE001
+                    st.error(f"Insight generation failed: {e}")
 
 
 def load_pet(pet_id: int) -> dict | None:
@@ -146,6 +219,9 @@ d3.metric("Person ID", customer["PersonId"] or "-")
 d4.metric("Treats profile complete", "Yes" if customer["ProfileCompletedFlag"] == "true" else "No")
 st.caption(f"Gender: {customer['Gender'] or '-'} | Birth date: {customer['BirthDate'] or '-'} | "
            f"Online profile: {customer['OnlineProfileFlag'] or '-'} | App user: {customer['MobileAppUserFlag'] or '-'}")
+
+behavior_section(int(customer["EID"]))
+st.divider()
 
 # --- 2. linked pets and their completion ---
 pets = load_customer_pets(int(customer["EID"]))
