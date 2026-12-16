@@ -11,6 +11,7 @@ UI only - the logic is profiling/agent.py, data access is profiling/utils.py.
 """
 import json
 import os
+from html import escape
 
 import streamlit as st
 
@@ -19,7 +20,110 @@ from profiling.agent import enrich_from_image, next_question_for
 from profiling.models import ATTRIBUTES, PetProfile
 from transaction.agent import insight_for
 
-st.set_page_config(page_title="Pet Profile Enrichment", layout="wide")
+st.set_page_config(page_title="Pet Profile Enrichment", page_icon=":material/pets:", layout="wide")
+
+# ---------------- look and feel (CSS + small HTML helpers; every data value is escaped) ----------------
+
+CSS = """
+<style>
+header[data-testid="stHeader"] {background: transparent;}
+.block-container {padding-top: 1.6rem; max-width: 1240px;}
+.hero {background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 55%, #db2777 100%); color: #fff;
+       border-radius: 18px; padding: 22px 28px; margin-bottom: 18px; box-shadow: 0 10px 30px rgba(79,70,229,.25);}
+.hero h1 {color: #fff; font-size: 1.85rem; margin: 0; padding: 0;}
+.hero p {color: rgba(255,255,255,.88); margin: 6px 0 0; font-size: .95rem;}
+.card {background: #fff; border: 1px solid #e6e8f0; border-radius: 14px; padding: 18px 20px;
+       box-shadow: 0 2px 8px rgba(16,24,40,.04); margin-bottom: 14px;}
+.cust {display: flex; align-items: center; gap: 18px;}
+.avatar {width: 64px; height: 64px; border-radius: 50%; background: linear-gradient(135deg, #6366f1, #ec4899);
+         color: #fff; font-weight: 700; font-size: 1.4rem; display: flex; align-items: center; justify-content: center;
+         flex-shrink: 0;}
+.cust .name {font-size: 1.35rem; font-weight: 700; color: #111827;}
+.cust .email {color: #6b7280; font-size: .9rem;}
+.chip {display: inline-block; padding: 3px 10px; border-radius: 999px; background: #eef2ff; color: #4338ca;
+       font-size: .78rem; margin: 6px 6px 0 0; font-weight: 500;}
+.chip.on {background: #ecfdf5; color: #047857;}
+.chip.off {background: #f3f4f6; color: #6b7280;}
+.kpis {display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-top: 16px;}
+.kpi {background: #f9fafb; border: 1px solid #eef0f5; border-radius: 12px; padding: 12px 14px;}
+.lbl {font-size: .72rem; text-transform: uppercase; letter-spacing: .05em; color: #6b7280; font-weight: 600;}
+.kpi .v {font-size: 1.2rem; font-weight: 700; color: #111827; margin-top: 2px;}
+.good {color: #047857 !important;} .bad {color: #b45309 !important;}
+.sec {font-weight: 700; font-size: 1.05rem; color: #111827; margin: 6px 0 10px;}
+[data-testid="stMetric"] {background: #fff; border: 1px solid #e6e8f0; border-radius: 12px; padding: 12px 16px;
+                          box-shadow: 0 1px 4px rgba(16,24,40,.04);}
+[data-testid="stMetricLabel"] p {font-size: .74rem; text-transform: uppercase; letter-spacing: .05em; color: #6b7280;
+                                 font-weight: 600;}
+[data-testid="stMetricValue"] {font-size: 1.5rem; font-weight: 700;}
+.stTabs [data-baseweb="tab-list"] {gap: 6px; background: #fff; padding: 6px; border-radius: 12px;
+                                   border: 1px solid #e6e8f0; margin-bottom: 8px;}
+.stTabs [data-baseweb="tab"] {height: 42px; padding: 0 18px; border-radius: 9px;}
+.stTabs [data-baseweb="tab"] p {font-weight: 600; font-size: .95rem;}
+.stTabs [aria-selected="true"] {background: #eef2ff;}
+.stTabs [data-baseweb="tab-highlight"], .stTabs [data-baseweb="tab-border"] {display: none;}
+.sevs {display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 14px;}
+.sev {background: #fff; border: 1px solid #e6e8f0; border-top: 4px solid var(--c); border-radius: 12px;
+      padding: 12px 16px;}
+.sev .v {font-size: 1.6rem; font-weight: 800; color: var(--c);}
+.alert {background: #fff; border: 1px solid #e6e8f0; border-left: 5px solid var(--c); border-radius: 12px;
+        padding: 14px 18px; margin-bottom: 10px; box-shadow: 0 1px 4px rgba(16,24,40,.04);}
+.alert .top {display: flex; justify-content: space-between; align-items: center; gap: 10px;}
+.alert .t {font-weight: 700; color: #111827; font-size: 1rem;}
+.pill {padding: 2px 10px; border-radius: 999px; font-size: .7rem; font-weight: 700; text-transform: uppercase;
+       letter-spacing: .04em; background: var(--bg); color: var(--c); white-space: nowrap;}
+.alert .d {color: #374151; margin: 6px 0; font-size: .92rem;}
+.alert .a {color: #4b5563; font-size: .88rem;}
+.alert .a b {color: #111827;}
+.bar {height: 6px; background: #f3f4f6; border-radius: 999px; overflow: hidden; margin-top: 8px;}
+.bar span {display: block; height: 100%; background: var(--c); border-radius: 999px;}
+.empty {text-align: center; padding: 34px; color: #6b7280;}
+.empty .big {font-size: 2rem; color: #10b981; font-weight: 800;}
+.persona {background: linear-gradient(135deg, #eef2ff, #fdf2f8); border: 1px solid #e0e7ff; border-radius: 14px;
+          padding: 16px 20px; margin-bottom: 14px;}
+.persona .v {font-size: 1.3rem; font-weight: 800; color: #3730a3; margin-top: 2px;}
+.note {background: #fff; border: 1px solid #e6e8f0; border-left: 5px solid var(--c, #6366f1); border-radius: 12px;
+       padding: 14px 18px; margin-bottom: 12px; color: #374151;}
+.pets {display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; margin-bottom: 14px;}
+.pet {background: #fff; border: 1px solid #e6e8f0; border-radius: 14px; padding: 14px 16px;}
+.pet .n {font-weight: 700; color: #111827; display: flex; justify-content: space-between; gap: 8px;}
+.pet .s {color: #6b7280; font-size: .85rem; margin: 2px 0 6px;}
+.pet .m {color: #b45309; font-size: .78rem; margin-top: 6px;}
+.ring {width: 132px; height: 132px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+       margin: 4px auto 12px;}
+.ring > div {width: 106px; height: 106px; border-radius: 50%; background: #fff; display: flex; flex-direction: column;
+             align-items: center; justify-content: center;}
+.ring b {font-size: 1.6rem; color: #111827;}
+.attrs {display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px;}
+.attr {display: flex; justify-content: space-between; align-items: center; border: 1px solid #eef0f5;
+       border-radius: 10px; padding: 8px 12px; background: #fafbff;}
+.attr .av {font-weight: 600; color: #111827; font-size: .92rem;}
+.attr .st {font-size: .68rem; font-weight: 700; padding: 2px 8px; border-radius: 999px; white-space: nowrap;}
+.attr.known .st {background: #ecfdf5; color: #047857;}
+.attr.missing {border-style: dashed; background: #fffdf7;}
+.attr.missing .st {background: #fef3c7; color: #b45309;}
+.attr.filled .st {background: #ede9fe; color: #6d28d9;}
+</style>
+"""
+st.markdown(CSS, unsafe_allow_html=True)
+
+SEVERITY = {"high": ("#dc2626", "#fef2f2"), "medium": ("#d97706", "#fffbeb"), "low": ("#2563eb", "#eff6ff")}
+
+
+def html(markup: str) -> None:
+    st.markdown(markup, unsafe_allow_html=True)
+
+
+def e(v, default: str = "-") -> str:
+    """Escape a value for HTML (data can contain LLM / user text)."""
+    return escape(default if v is None or str(v).strip() == "" else str(v))
+
+
+def score_color(pct: float) -> str:
+    return "#10b981" if pct >= 90 else "#f59e0b" if pct >= 70 else "#ef4444"
+
+
+def bar(pct: float, color: str) -> str:
+    return f'<div class="bar" style="--c:{color}"><span style="width:{max(0, min(100, pct)):.0f}%"></span></div>'
 
 SETTINGS = utils.load_settings()
 # app resource `sql-warehouse` wins; settings.yaml app.warehouse_id is the fallback
@@ -97,24 +201,40 @@ def behavior_tab(b: dict | None) -> None:
         st.info(f"No transactions for this customer in {TARGET}.customer_behavior.")
         return
     # st.metric truncates long values, so free-text labels (persona can be LLM-written) go in markdown
-    st.markdown(f"Persona: **{b['persona']}**")
+    html(f'<div class="persona"><div class="lbl">Customer persona</div><div class="v">{e(b["persona"])}</div>'
+         f'<span class="chip">Preference: {e(b["preference"])}</span>'
+         f'<span class="chip">Behaviour: {e(b["behavior"])}</span>'
+         f'<span class="chip">Top brand: {e(b["top_brand"])}</span></div>')
     m2, m3, m4, m5 = st.columns(4)
     m2.metric("Purchases", b["txn_cnt"])
     m3.metric("Lifetime spend", f"${float(b['net_sales_amt']):,.2f}")
     m4.metric("Days since last purchase", b["days_since_last_txn"])
     m5.metric("Preferred channel", b["preferred_channel"] or "-")
-    st.caption(f"Preference: {b['preference']} | Behaviour: {b['behavior']} | Top brand: {b['top_brand'] or '-'} | "
-               f"Grooming {b['grooming_txn_cnt']} / PetsHotel {b['hotel_txn_cnt']} / Training {b['training_txn_cnt']} "
-               f"visits | Vet linked: {'Yes' if b['vet_ind'] == '1' else 'No'}")
-    tags = as_list(b["preference_tags"])
-    if tags:
-        st.markdown("Preference tags: " + "  ".join(f"`{t}`" for t in tags))
-    if b["cross_sell_opportunity"]:
-        st.markdown(f"Cross-sell opportunity: **{b['cross_sell_opportunity']}** "
-                    f"(likelihood {float(b['likelihood']):.0%}, rule-based)")
-    st.info(f"Insight ({b['insight_source']}): {b['insight']}")
 
-    if st.button("Generate live insight"):
+    left, right = st.columns(2, gap="medium")
+    with left:
+        vet = b["vet_ind"] == "1"
+        tags = as_list(b["preference_tags"])
+        html('<div class="card"><div class="sec">Services and engagement</div><div class="kpis" '
+             'style="grid-template-columns:repeat(3,1fr);margin-top:0">'
+             f'<div class="kpi"><div class="lbl">Grooming</div><div class="v">{e(b["grooming_txn_cnt"], "0")}</div></div>'
+             f'<div class="kpi"><div class="lbl">PetsHotel</div><div class="v">{e(b["hotel_txn_cnt"], "0")}</div></div>'
+             f'<div class="kpi"><div class="lbl">Training</div><div class="v">{e(b["training_txn_cnt"], "0")}</div></div>'
+             '</div><div style="margin-top:10px">'
+             f'<span class="chip {"on" if vet else "off"}">Vet linked: {"Yes" if vet else "No"}</span>'
+             + "".join(f'<span class="chip">{e(t)}</span>' for t in tags) + '</div></div>')
+    with right:
+        if b["cross_sell_opportunity"]:
+            lk = float(b["likelihood"] or 0)
+            html(f'<div class="note" style="--c:#10b981"><div class="lbl">Cross-sell opportunity</div>'
+                 f'<div style="font-weight:700;color:#065f46;font-size:1.1rem;margin-top:2px">'
+                 f'{e(b["cross_sell_opportunity"])}</div>'
+                 f'<div style="font-size:.82rem;color:#6b7280;margin-top:4px">Likelihood {lk:.0%} (rule-based)</div>'
+                 f'{bar(lk * 100, "#10b981")}</div>')
+        html(f'<div class="note"><div class="lbl">Insight ({e(b["insight_source"])})</div>'
+             f'<div style="margin-top:4px">{e(b["insight"])}</div></div>')
+
+    if st.button(":material/auto_awesome: Generate live insight"):
         llm = get_llm()
         if not llm.enabled:
             st.error("LLM endpoint unavailable.")
@@ -125,25 +245,30 @@ def behavior_tab(b: dict | None) -> None:
                     st.success(f"**{out.persona}** - {out.behavior or ''}  \n{out.insight}  \n"
                                f"Cross-sell: {out.cross_sell_opportunity or 'none'} "
                                f"(likelihood {out.likelihood:.0%})")
-                except utils.LLMBlocked as e:
-                    st.error(f"Blocked by an AI Gateway guardrail: {e}")
-                except Exception as e:  # noqa: BLE001
-                    st.error(f"Insight generation failed: {e}")
+                except utils.LLMBlocked as err:
+                    st.error(f"Blocked by an AI Gateway guardrail: {err}")
+                except Exception as err:  # noqa: BLE001
+                    st.error(f"Insight generation failed: {err}")
 
 
 def alerts_tab(alerts: list[dict]) -> None:
     """Transaction Alerts tab - the customer's open alerts, most severe first."""
     if not alerts:
-        st.success("No open alerts for this customer.")
+        html('<div class="card empty"><div class="big">&#10003;</div><div style="font-weight:700;color:#111827">'
+             'All clear</div><div>No open alerts for this customer.</div></div>')
         return
-    s1, s2, s3 = st.columns(3)
-    for col, sev in ((s1, "high"), (s2, "medium"), (s3, "low")):
-        col.metric(f"{sev.capitalize()} severity", sum(a["severity"] == sev for a in alerts))
-    show = {"high": st.error, "medium": st.warning, "low": st.info}
+    html('<div class="sevs">' + "".join(
+        f'<div class="sev" style="--c:{SEVERITY[s][0]}"><div class="lbl">{s} severity</div>'
+        f'<div class="v">{sum(a["severity"] == s for a in alerts)}</div></div>' for s in SEVERITY) + '</div>')
     for a in alerts:
-        lk = f" - likelihood {float(a['likelihood']):.0%}" if a["likelihood"] else ""
-        show.get(a["severity"], st.info)(
-            f"**{a['title']}** ({a['severity']}{lk})  \n{a['detail']}  \nAction: {a['recommended_action']}")
+        c, bg = SEVERITY.get(a["severity"], SEVERITY["low"])
+        lk = (f'<div style="font-size:.78rem;color:#6b7280;margin-top:8px">Likelihood '
+              f'{float(a["likelihood"]):.0%}</div>{bar(float(a["likelihood"]) * 100, c)}') if a["likelihood"] else ""
+        html(f'<div class="alert" style="--c:{c};--bg:{bg}"><div class="top"><span class="t">{e(a["title"])}</span>'
+             f'<span><span class="pill" style="--c:#4b5563;--bg:#f3f4f6">{e(a["alert_type"])}</span> '
+             f'<span class="pill">{e(a["severity"])}</span></span></div>'
+             f'<div class="d">{e(a["detail"])}</div>'
+             f'<div class="a"><b>Recommended action:</b> {e(a["recommended_action"])}</div>{lk}</div>')
 
 
 def load_pet(pet_id: int) -> dict | None:
@@ -167,14 +292,44 @@ def to_profile(row: dict) -> PetProfile:
         color=row["color"], size=row["breed_size"], photo=row["photo_url"] is not None)
 
 
-def attribute_table(profile: PetProfile, filled: dict | None = None) -> list[dict]:
+def attributes_html(profile: PetProfile, filled: dict | None = None) -> str:
+    """Profile attributes as a two-column grid of known / missing / filled-from-photo tiles."""
     filled = filled or {}
     missing = profile.missing
-    return [{"attribute": a.name, "weight": a.weight,
-             "value": "" if getattr(profile, a.name) is None else str(getattr(profile, a.name)),
-             "status": ("Filled from photo" if a.name in filled and a.name != "photo"
-                        else "Missing" if a.name in missing else "Known")}
-            for a in ATTRIBUTES]
+    tiles = []
+    for a in ATTRIBUTES:
+        status = ("filled" if a.name in filled and a.name != "photo"
+                  else "missing" if a.name in missing else "known")
+        label = {"filled": "From photo", "missing": "Missing", "known": "Known"}[status]
+        value = getattr(profile, a.name)
+        shown = "&mdash;" if value is None or str(value).strip() == "" else e(value)
+        tiles.append(f'<div class="attr {status}"><div><div class="lbl">{e(a.name.replace("_", " "))}</div>'
+                     f'<div class="av">{shown}</div></div>'
+                     f'<span class="st">{label}</span></div>')
+    return '<div class="attrs">' + "".join(tiles) + '</div>'
+
+
+def ring(pct: float, label: str) -> str:
+    return (f'<div class="ring" style="background:conic-gradient({score_color(pct)} {pct * 3.6:.0f}deg, #eef0f5 0)">'
+            f'<div><b>{pct:.0f}%</b><span class="lbl">{escape(label)}</span></div></div>')
+
+
+def pet_cards(pets: list[dict]) -> str:
+    status_style = {"Active": ("#047857", "#ecfdf5"), "Deceased": ("#4b5563", "#f3f4f6"),
+                    "Not scored": ("#b45309", "#fef3c7")}
+    cards = []
+    for p in pets:
+        c, bg = status_style.get(p["status"], ("#4b5563", "#f3f4f6"))
+        score = float(p["completion_score"]) if p["completion_score"] else None
+        progress = (f'<div style="display:flex;justify-content:space-between;font-size:.78rem;color:#6b7280">'
+                    f'<span>Profile completion</span><b style="color:#111827">{score:.0f}%</b></div>'
+                    f'{bar(score, score_color(score))}') if score is not None else ""
+        missing = f'<div class="m">Missing: {e(p["missing_attributes"])}</div>' if p["missing_attributes"] else ""
+        cards.append(f'<div class="pet"><div class="n"><span>{e(p["pet_name"], "Unnamed")}</span>'
+                     f'<span class="pill" style="--c:{c};--bg:{bg}">{e(p["status"])}</span></div>'
+                     f'<div class="s">#{e(p["pet_id"])} &middot; {e(p["species"])} &middot; {e(p["breed"])}</div>'
+                     f'{progress}{missing}</div>')
+    return '<div class="pets">' + "".join(cards) + '</div>'
 
 
 def save_proposal(pet_id: int, image: bytes, filename: str, result: dict) -> str:
@@ -196,17 +351,13 @@ def save_proposal(pet_id: int, image: bytes, filename: str, result: dict) -> str
 def profile_tab(eid: int) -> None:
     """Profile tab - linked pets, completion, photo upload and enrichment."""
     pets = load_customer_pets(eid)
-    st.markdown(f"**Linked pets ({len(pets)})**")
-    st.dataframe(
-        [{"pet id": p["pet_id"], "name": p["pet_name"], "species": p["species"], "breed": p["breed"],
-          "completion %": int(p["completion_score"]) if p["completion_score"] else None,
-          "missing": p["missing_attributes"], "status": p["status"]} for p in pets],
-        hide_index=True, use_container_width=True,
-        column_config={"completion %": st.column_config.ProgressColumn(min_value=0, max_value=100, format="%d%%")})
+    html(f'<div class="sec">Linked pets ({len(pets)})</div>')
+    if pets:
+        html(pet_cards(pets))
 
     scored = {int(p["pet_id"]): p for p in pets if p["status"] == "Active"}
     if not scored:
-        st.info("This customer has no active, scored pets to enrich.")
+        html('<div class="card empty">This customer has no active, scored pets to enrich.</div>')
         return
     pet_id = st.selectbox(
         "Pet to enrich", list(scored),
@@ -222,24 +373,26 @@ def profile_tab(eid: int) -> None:
         st.warning(f"Pet {pet_id} not found in {TARGET}.pet_profile_completeness.")
         return
 
-    st.divider()
-
     profile = to_profile(row)
     left, right = st.columns(2, gap="large")
 
-    with left:
-        st.subheader(f"{profile.name or 'Unnamed pet'} (pet {row['pet_id']})")
-        st.metric("Profile completion", f"{profile.completion}%")
-        st.progress(profile.completion / 100)
-        st.dataframe(attribute_table(profile), hide_index=True, use_container_width=True)
-        st.info(f"Next best question: {row['next_question'] or next_question_for(profile)[1] or 'Profile complete'}")
+    with left, st.container(border=True):
+        html(f'<div class="sec">{e(profile.name, "Unnamed pet")} '
+             f'<span style="color:#6b7280;font-weight:500">&middot; pet #{e(row["pet_id"])}</span></div>')
+        html(ring(profile.completion, "complete"))
+        html(attributes_html(profile))
+        question = row["next_question"] or next_question_for(profile)[1] or "Profile complete"
+        html(f'<div class="note" style="--c:#f59e0b"><div class="lbl">Next best question</div>'
+             f'<div style="margin-top:4px;font-weight:600">{e(question)}</div></div>')
 
-    with right:
-        st.subheader("Upload a photo")
-        upload = st.file_uploader("Pet photo", type=["jpg", "jpeg", "png", "webp"])
+    with right, st.container(border=True):
+        html('<div class="sec">Upload a photo</div>'
+             '<div style="color:#6b7280;font-size:.88rem;margin:-4px 0 10px">The vision model proposes the '
+             'missing species, breed, size and age. Known values are never overwritten.</div>')
+        upload = st.file_uploader("Pet photo", type=["jpg", "jpeg", "png", "webp"], label_visibility="collapsed")
         if upload:
             st.image(upload, width=320)
-            if st.button("Analyse photo", type="primary"):
+            if st.button(":material/photo_camera: Analyse photo", type="primary"):
                 llm = get_llm()
                 if not llm.enabled:
                     st.error("LLM endpoint unavailable - check the serving endpoint resource.")
@@ -248,16 +401,15 @@ def profile_tab(eid: int) -> None:
                         try:
                             data_url = utils.bytes_to_data_url(upload.getvalue(), utils.mime_type(upload.name))
                             st.session_state.result = enrich_from_image(llm, profile, data_url, ACCEPT)
-                        except utils.LLMBlocked as e:
-                            st.error(f"The photo was blocked by an AI Gateway guardrail: {e}")
-                        except Exception as e:  # noqa: BLE001 - show the reason instead of a stack trace
-                            st.error(f"Vision analysis failed: {e}")
+                        except utils.LLMBlocked as err:
+                            st.error(f"The photo was blocked by an AI Gateway guardrail: {err}")
+                        except Exception as err:  # noqa: BLE001 - show the reason instead of a stack trace
+                            st.error(f"Vision analysis failed: {err}")
 
     result = st.session_state.get("result")
     if not result:
         return
-    st.divider()
-    st.subheader("Enrichment result")
+    html('<div class="sec" style="margin-top:14px">Enrichment result</div>')
     r = result["reading"]
     c1, c2, c3 = st.columns(3)
     c1.metric("Completion before", f"{result['before']}%")
@@ -273,27 +425,29 @@ def profile_tab(eid: int) -> None:
         st.warning(f"Below the {ACCEPT} confidence threshold: only the photo itself counts, "
                    "no attributes were filled.")
 
-    st.markdown("**What the model sees**")
-    st.dataframe([{"species": r.species, "breed": r.breed, "size": r.size,
-                   "age range": r.age_range, "confidence": r.confidence}], hide_index=True)
-    st.markdown("**Profile after enrichment**")
-    st.dataframe(attribute_table(result["profile"], result["applied"]), hide_index=True,
-                 use_container_width=True)
-    st.info(f"Next best question: {result['next_question'] or 'Profile complete'}")
+    seen, after = st.columns(2, gap="large")
+    with seen, st.container(border=True):
+        html('<div class="sec">What the model sees</div><div class="attrs">' + "".join(
+            f'<div class="attr known"><div><div class="lbl">{k}</div><div class="av">{e(v)}</div></div></div>'
+            for k, v in (("species", r.species), ("breed", r.breed), ("size", r.size), ("age range", r.age_range)))
+            + '</div>' + f'<div class="lbl">Confidence {r.confidence:.0%}</div>{bar(r.confidence * 100, "#6366f1")}')
+    with after, st.container(border=True):
+        html('<div class="sec">Profile after enrichment</div>' + attributes_html(result["profile"], result["applied"]))
+        html(f'<div class="note" style="--c:#f59e0b"><div class="lbl">Next best question</div>'
+             f'<div style="margin-top:4px;font-weight:600">{e(result["next_question"], "Profile complete")}</div></div>')
 
-    if upload and st.button("Save proposal and photo"):
+    if upload and st.button(":material/save: Save proposal and photo", type="primary"):
         try:
             path = save_proposal(int(row["pet_id"]), upload.getvalue(), upload.name, result)
             st.success(f"Saved: photo at {path}, proposal row in {TARGET}.profile_enrichment_proposals.")
-        except Exception as e:  # noqa: BLE001
-            st.error(f"Save failed: {e}")
+        except Exception as err:  # noqa: BLE001
+            st.error(f"Save failed: {err}")
 
 
 # ---------------- page ----------------
 
-st.title("Pet Profile Enrichment")
-st.caption("Select a customer, pick one of their pets, upload a photo, and let the vision model "
-           "fill the gaps in its profile.")
+html('<div class="hero"><h1>Pet Profile Enrichment</h1><p>Select a customer to see their pets, buying behaviour '
+     'and open alerts - then upload a pet photo and let the vision model fill the gaps in its profile.</p></div>')
 
 if not WAREHOUSE_ID:
     st.error("No SQL warehouse configured - add the `sql-warehouse` app resource or set app.warehouse_id "
@@ -302,8 +456,11 @@ if not WAREHOUSE_ID:
 
 # --- 1. customer (demo login: pick an email) ---
 emails = load_customer_emails()
-email = st.selectbox("Customer email", emails, index=None, placeholder="Select a customer email...")
+email = st.selectbox("Customer email", emails, index=None, placeholder="Search or select a customer email...",
+                     label_visibility="collapsed")
 if not email:
+    html('<div class="card empty"><div style="font-weight:700;color:#111827">No customer selected</div>'
+         f'<div>Pick one of {len(emails)} customers with linked pets to get started.</div></div>')
     st.stop()
 
 customer = load_customer(email)
@@ -311,21 +468,37 @@ if not customer:
     st.warning(f"No CRM customer found for {email}.")
     st.stop()
 
-st.subheader(f"{customer['FirstName'] or ''} {customer['LastName'] or ''}".strip() or email)
-d1, d2, d3, d4 = st.columns(4)
-d1.metric("Customer EID", customer["EID"])
-d2.metric("Loyalty number", customer["LoyaltyNbr"] or "-")
-d3.metric("Person ID", customer["PersonId"] or "-")
-d4.metric("Treats profile complete", "Yes" if customer["ProfileCompletedFlag"] == "true" else "No")
-st.caption(f"Gender: {customer['Gender'] or '-'} | Birth date: {customer['BirthDate'] or '-'} | "
-           f"Online profile: {customer['OnlineProfileFlag'] or '-'} | App user: {customer['MobileAppUserFlag'] or '-'}")
+def customer_card(c: dict) -> str:
+    name = f"{c['FirstName'] or ''} {c['LastName'] or ''}".strip() or c["Email"] or "Customer"
+    initials = "".join(w[0] for w in name.split()[:2]).upper()
+
+    def flag(label: str, v) -> str:
+        on = str(v).strip().lower() in ("true", "1", "y", "yes")
+        return f'<span class="chip {"on" if on else "off"}">{label}: {"Yes" if on else "No"}</span>'
+
+    treats = c["ProfileCompletedFlag"] == "true"
+    kpis = [("Customer EID", e(c["EID"])), ("Loyalty number", e(c["LoyaltyNbr"])), ("Person ID", e(c["PersonId"])),
+            ("Treats profile", f'<span class="{"good" if treats else "bad"}">'
+                               f'{"Complete" if treats else "Incomplete"}</span>')]
+    return (f'<div class="card"><div class="cust"><div class="avatar">{escape(initials)}</div><div>'
+            f'<div class="name">{escape(name)}</div><div class="email">{e(c["Email"])}</div>'
+            f'<span class="chip">{e(c["Gender"], "Gender unknown")}</span>'
+            f'<span class="chip">Born {e(c["BirthDate"])}</span>'
+            f'{flag("Online profile", c["OnlineProfileFlag"])}{flag("App user", c["MobileAppUserFlag"])}'
+            f'</div></div><div class="kpis">'
+            + "".join(f'<div class="kpi"><div class="lbl">{k}</div><div class="v">{v}</div></div>' for k, v in kpis)
+            + '</div></div>')
+
+
+html(customer_card(customer))
 
 # --- 2. one tab per agent output (profile tab returns early instead of st.stop(),
 #        so an empty pet list never hides the Behavior / Alerts tabs) ---
 eid = int(customer["EID"])
 alerts = load_alerts(eid)
 tab_profile, tab_behavior, tab_alerts = st.tabs(
-    ["Profile", "Behavior", f"Transaction Alerts ({len(alerts)})"])
+    [":material/pets: Profile", ":material/insights: Behavior",
+     f":material/notifications: Transaction Alerts ({len(alerts)})"])
 with tab_profile:
     profile_tab(eid)
 with tab_behavior:
