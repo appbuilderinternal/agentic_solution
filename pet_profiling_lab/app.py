@@ -555,8 +555,6 @@ def activation_tab(eid: int, behavior: dict | None) -> None:
         with col:
             html(f'<div class="sec">{title} ({len(recs)})</div>'
                  + ("".join(rec_card(r) for r in recs) or '<div class="card empty">Nothing to suggest</div>'))
-    with st.expander("Agent output (JSON)"):
-        st.json(plan.summary())
 
 
 # ---------------- page ----------------
