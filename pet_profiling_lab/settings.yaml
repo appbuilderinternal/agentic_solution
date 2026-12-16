@@ -41,3 +41,7 @@ transaction:                  # transaction-pattern (behavioural insights) agent
   replenishment_window_days: 7
   high_value_amt: 1000        # lifetime spend that makes a lapse alert high severity
   min_cross_sell_likelihood: 0.5
+
+activation:                   # predictive-activation (recommendation & personalization) agent - activation_agent/
+  as_of_date: null            # null = today; drives pet age -> lifecycle stage
+  products_per_pet: 3         # product recommendations per pet (one per category)

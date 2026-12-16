@@ -19,6 +19,7 @@ from profiling import utils
 from profiling.agent import enrich_from_image, next_question_for
 from profiling.models import ATTRIBUTES, PetProfile
 from transaction.agent import insight_for
+from activation_agent.agent import build_context, items_sql, recommend
 
 st.set_page_config(page_title="Pet Profile Enrichment", page_icon=":material/pets:", layout="wide")
 
@@ -102,6 +103,19 @@ header[data-testid="stHeader"] {background: transparent;}
 .attr.missing {border-style: dashed; background: #fffdf7;}
 .attr.missing .st {background: #fef3c7; color: #b45309;}
 .attr.filled .st {background: #ede9fe; color: #6d28d9;}
+.nbest {background: linear-gradient(135deg, #eef2ff, #fdf2f8); border: 1px solid #c7d2fe; border-radius: 16px;
+        padding: 18px 22px; margin-bottom: 14px; box-shadow: 0 6px 20px rgba(79,70,229,.10);}
+.nbest .n {font-size: 1.35rem; font-weight: 800; color: #312e81; margin: 6px 0 4px;}
+.nbest .r {color: #374151; font-size: .92rem;}
+.nbest .x {background: #fff; border-radius: 12px; padding: 10px 14px; margin-top: 12px; color: #111827;
+           font-style: italic; border: 1px dashed #c7d2fe;}
+.rec {background: #fff; border: 1px solid #e6e8f0; border-radius: 12px; padding: 12px 14px; margin-bottom: 10px;}
+.rec .n {font-weight: 700; color: #111827; font-size: .95rem;}
+.rec .r {color: #4b5563; font-size: .84rem; margin: 4px 0 2px;}
+.ctxg {display: grid; grid-template-columns: 110px 1fr; gap: 6px 10px; font-size: .9rem;}
+.ctxg .k {color: #6b7280; font-weight: 600; font-size: .72rem; text-transform: uppercase; letter-spacing: .05em;
+          padding-top: 3px;}
+.ctxg .v {color: #111827;}
 </style>
 """
 st.markdown(CSS, unsafe_allow_html=True)
@@ -444,6 +458,107 @@ def profile_tab(eid: int) -> None:
             st.error(f"Save failed: {err}")
 
 
+# ---------------- Recommendations tab (activation_agent) ----------------
+
+REC_STYLE = {"product": ("#4f46e5", "#eef2ff"), "service": ("#059669", "#ecfdf5"), "content": ("#d97706", "#fffbeb")}
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def load_items() -> list[dict]:
+    """Merchandise catalogue + popularity (small; shared by every customer)."""
+    return utils.sql_query(WAREHOUSE_ID, items_sql(SOURCE))
+
+
+def load_activation_pets(eid: int) -> list[dict]:
+    return utils.sql_query(WAREHOUSE_ID, f"""
+        SELECT pet_id, customer_eid, pet_name, species, breed, breed_size, CAST(birth_dt AS STRING) AS birth_dt,
+               weight, medical_conditions, completion_score
+        FROM {TARGET}.pet_profile_completeness
+        WHERE customer_eid = CAST(:eid AS BIGINT)
+        ORDER BY pet_id""", {"eid": eid})
+
+
+def rec_card(r) -> str:
+    c, bg = REC_STYLE[r.type]
+    return (f'<div class="rec"><div class="n">{e(r.name)}</div><div class="r">{e(r.reason)}</div>'
+            f'<div style="display:flex;justify-content:space-between;font-size:.74rem;color:#6b7280;margin-top:6px">'
+            f'<span>{e(r.category, r.type.capitalize())}</span><b style="color:{c}">{r.confidence:.0%}</b></div>'
+            f'{bar(r.confidence * 100, c)}</div>')
+
+
+def activation_tab(eid: int, behavior: dict | None) -> None:
+    """Recommendations tab - next best product / service / content per pet (predictive-activation agent)."""
+    pets = load_activation_pets(eid)
+    if not pets:
+        html('<div class="card empty">No scored pets for this customer - run the profiling agent first.</div>')
+        return
+    by_id = {int(p["pet_id"]): p for p in pets}
+    pet_id = st.selectbox("Recommend for", list(by_id), key="act_pet",
+                          format_func=lambda i: f"{by_id[i]['pet_name'] or 'Unnamed'} - {by_id[i]['species'] or '?'} "
+                                                f"{by_id[i]['breed'] or ''} (pet {i})")
+    pet = by_id[pet_id]
+    ctx = build_context(pet, behavior)
+    plan = st.session_state.get("act_ai", {}).get(pet_id) or recommend(
+        pet, behavior, load_items(), products_per_pet=SETTINGS["activation"]["products_per_pet"])
+
+    left, right = st.columns([2, 3], gap="large")
+    with left, st.container(border=True):
+        lc = ctx.lifecycle
+        html('<div class="sec">Recommendation context</div><div class="ctxg">'
+             f'<div class="k">Pet</div><div class="v"><b>{e(ctx.pet.name, "Unnamed")}</b> &middot; '
+             f'{e(ctx.pet.species)} &middot; {e(ctx.pet.breed)}</div>'
+             f'<div class="k">Lifecycle</div><div class="v"><b>{e(lc.stage, "Unknown")}</b>'
+             + (f' &middot; {lc.age_years:.1f} yrs' if lc.age_years is not None else "")
+             + f' &middot; confidence {lc.confidence:.0%}'
+             + "".join(f'<br><span class="chip" style="background:#fef3c7;color:#b45309">{e(ev)}</span>'
+                       for ev in lc.events) + '</div>'
+             f'<div class="k">Conditions</div><div class="v">'
+             + ("".join(f'<span class="chip" style="background:#fef2f2;color:#b91c1c;margin-top:0">{e(c)}</span>'
+                        for c in ctx.pet.medical_conditions) or "None recorded") + '</div>'
+             f'<div class="k">Behavior</div><div class="v">{e(ctx.behavior.persona, "No transactions")}'
+             + "".join(f'<span class="chip">{e(t)}</span>' for t in ctx.behavior.preference_tags[:3]) + '</div>'
+             f'<div class="k">Services</div><div class="v">Grooming {ctx.behavior.grooming_txn_cnt} &middot; '
+             f'PetsHotel {ctx.behavior.hotel_txn_cnt} &middot; Training {ctx.behavior.training_txn_cnt} &middot; '
+             f'Vet {"linked" if ctx.behavior.vet_ind else "not linked"}</div>'
+             '</div>')
+
+    with right:
+        nb = plan.next_best
+        if nb:
+            c, bg = REC_STYLE[nb.type]
+            src = "AI personalized" if plan.source == "llm" else "Rule-based"
+            html(f'<div class="nbest"><div style="display:flex;justify-content:space-between;align-items:center">'
+                 f'<span class="lbl">Next best recommendation</span><span>'
+                 f'<span class="pill" style="--c:{c};--bg:{bg}">{nb.type}</span> '
+                 f'<span class="pill" style="--c:#4b5563;--bg:#fff">{src}</span></span></div>'
+                 f'<div class="n">{e(nb.name)}</div><div class="r">{e(nb.reason)}</div>'
+                 f'<div class="lbl" style="margin-top:10px">Confidence {nb.confidence:.0%}</div>{bar(nb.confidence * 100, c)}'
+                 + (f'<div class="x">{e(plan.experience)}</div>' if plan.experience else "") + '</div>')
+        else:
+            html('<div class="card empty">No recommendation available for this pet.</div>')
+        if st.button(":material/auto_awesome: Personalize with AI", key=f"act_ai_{pet_id}", disabled=not nb):
+            llm = get_llm()
+            if not llm.enabled:
+                st.error("LLM endpoint unavailable - showing the rule-based recommendation.")
+            else:
+                with st.spinner("Personalizing..."):
+                    ai_plan = recommend(pet, behavior, load_items(), llm,
+                                        products_per_pet=SETTINGS["activation"]["products_per_pet"])
+                if ai_plan.source == "llm":
+                    st.session_state.setdefault("act_ai", {})[pet_id] = ai_plan
+                    st.rerun()
+                st.warning("The AI personalization was unavailable or blocked - keeping the rule-based choice.")
+
+    cols = st.columns(3, gap="medium")
+    for col, (title, recs) in zip(cols, (("Products", plan.products), ("Services", plan.services),
+                                         ("Content", plan.content))):
+        with col:
+            html(f'<div class="sec">{title} ({len(recs)})</div>'
+                 + ("".join(rec_card(r) for r in recs) or '<div class="card empty">Nothing to suggest</div>'))
+    with st.expander("Agent output (JSON)"):
+        st.json(plan.summary())
+
+
 # ---------------- page ----------------
 
 html('<div class="hero"><h1>Pet Profile Enrichment</h1><p>Select a customer to see their pets, buying behaviour '
@@ -496,12 +611,15 @@ html(customer_card(customer))
 #        so an empty pet list never hides the Behavior / Alerts tabs) ---
 eid = int(customer["EID"])
 alerts = load_alerts(eid)
-tab_profile, tab_behavior, tab_alerts = st.tabs(
+behavior = load_behavior(eid)
+tab_profile, tab_behavior, tab_alerts, tab_recs = st.tabs(
     [":material/pets: Profile", ":material/insights: Behavior",
-     f":material/notifications: Transaction Alerts ({len(alerts)})"])
+     f":material/notifications: Transaction Alerts ({len(alerts)})", ":material/recommend: Recommendations"])
 with tab_profile:
     profile_tab(eid)
 with tab_behavior:
-    behavior_tab(load_behavior(eid))
+    behavior_tab(behavior)
+with tab_recs:
+    activation_tab(eid, behavior)
 with tab_alerts:
     alerts_tab(alerts)
