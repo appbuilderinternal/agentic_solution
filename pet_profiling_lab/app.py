@@ -20,6 +20,7 @@ from profiling.agent import enrich_from_image, next_question_for
 from profiling.models import ATTRIBUTES, PetProfile
 from transaction.agent import insight_for
 from activation_agent.agent import build_context, items_sql, recommend
+from lifecycle_agent.agent import evaluate_with_store, signals_sql
 
 st.set_page_config(page_title="Pet Profile Enrichment", page_icon=":material/pets:", layout="wide")
 
@@ -116,6 +117,28 @@ header[data-testid="stHeader"] {background: transparent;}
 .ctxg .k {color: #6b7280; font-weight: 600; font-size: .72rem; text-transform: uppercase; letter-spacing: .05em;
           padding-top: 3px;}
 .ctxg .v {color: #111827;}
+.life {background: linear-gradient(135deg, #ecfdf5, #eef2ff); border: 1px solid #c7d2fe; border-radius: 16px;
+        padding: 18px 22px; margin-bottom: 14px;}
+.life .stage {font-size: 2rem; font-weight: 800; color: #312e81; line-height: 1.1; margin: 4px 0;}
+.trans {display: inline-flex; align-items: center; gap: 8px; margin-top: 8px; font-weight: 600; color: #374151;}
+.trans .arrow {color: #6366f1; font-size: 1.2rem;}
+.tl {display: flex; gap: 8px; margin: 4px 0 14px; flex-wrap: wrap;}
+.tl .s {flex: 1; min-width: 120px; border-radius: 12px; padding: 10px 12px; border: 1px solid #e6e8f0; background: #fff;}
+.tl .s.past {background: #f3f4f6; color: #6b7280;}
+.tl .s.current {background: #4f46e5; color: #fff; border-color: #4f46e5; box-shadow: 0 6px 16px rgba(79,70,229,.25);}
+.tl .s.upcoming {border-style: dashed;}
+.tl .s b {display: block; font-size: .95rem;}
+.tl .s span {font-size: .74rem; opacity: .85;}
+.sigs {display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 14px;}
+.sig {background: #fff; border: 1px solid #e6e8f0; border-radius: 12px; padding: 12px 14px;}
+.sig .v {font-weight: 700; color: #111827; margin-top: 4px;}
+.sig .d {color: #6b7280; font-size: .82rem; margin-top: 2px;}
+.sig.off {background: #f9fafb; border-style: dashed;}
+.mix {display: flex; height: 8px; border-radius: 999px; overflow: hidden; margin-top: 8px; background: #f3f4f6;}
+.evrow {display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 8px 0;
+        border-bottom: 1px solid #f1f2f6; font-size: .9rem;}
+.evrow:last-child {border-bottom: 0;}
+.eff {font-weight: 700; font-size: .8rem; white-space: nowrap;}
 </style>
 """
 st.markdown(CSS, unsafe_allow_html=True)
@@ -557,6 +580,146 @@ def activation_tab(eid: int, behavior: dict | None) -> None:
                  + ("".join(rec_card(r) for r in recs) or '<div class="card empty">Nothing to suggest</div>'))
 
 
+# ---------------- Lifecycle tab (lifecycle_agent) ----------------
+
+LIFE_CFG = SETTINGS["lifecycle"]
+EVENT_LABEL = {"INITIAL": "First classification", "STAGE_CHANGE": "Stage changed", "NEW_PET": "New pet joined"}
+SOURCE_COLOR = {"profile": "#4f46e5", "ownership": "#db2777", "purchases": "#059669", "services": "#d97706",
+                "vet": "#0891b2", "browsing": "#6b7280"}
+
+
+def load_lifecycle_rows(eid: int) -> list[dict]:
+    return utils.sql_query(WAREHOUSE_ID, signals_sql(SOURCE, TARGET, "p.customer_eid = CAST(:eid AS BIGINT)",
+                                                     LIFE_CFG["purchase_window_days"]), {"eid": eid})
+
+
+def load_lifecycle_store(eid: int) -> tuple[dict, list[dict]]:
+    """The event store (lifecycle_current + lifecycle_events) for this customer's pets; empty if the
+    batch has not run yet."""
+    try:
+        current = utils.sql_query(WAREHOUSE_ID, f"""
+            SELECT pet_id, current_stage, previous_stage, previous_source FROM {TARGET}.lifecycle_current
+            WHERE customer_eid = CAST(:eid AS BIGINT)""", {"eid": eid})
+        events = utils.sql_query(WAREHOUSE_ID, f"""
+            SELECT e.pet_id, e.event_type, e.previous_stage, e.current_stage, e.confidence, e.event_date, e.reason
+            FROM {TARGET}.lifecycle_events e
+            WHERE e.pet_id IN (SELECT pet_id FROM {TARGET}.pet_profile_completeness
+                               WHERE customer_eid = CAST(:eid AS BIGINT))
+            ORDER BY e.event_date DESC""", {"eid": eid})
+    except Exception:  # noqa: BLE001 - tables not created yet
+        return {}, []
+    return {int(r["pet_id"]): r for r in current}, events
+
+
+def _when(days: int | None) -> str:
+    if days is None:
+        return ""
+    if days < 60:
+        return f"in {days} days"
+    return f"in {days / 30.4:.0f} months" if days < 730 else f"in {days / 365.25:.1f} years"
+
+
+def lifecycle_tab(eid: int) -> None:
+    """Lifecycle tab - current stage, transition, journey, signals and evidence (lifecycle_agent)."""
+    rows = load_lifecycle_rows(eid)
+    if not rows:
+        html('<div class="card empty">No scored pets for this customer - run the profiling agent first.</div>')
+        return
+    stored, events = load_lifecycle_store(eid)
+    by_id = {int(r["pet_id"]): r for r in rows}
+    pet_id = st.selectbox("Pet", list(by_id), key="life_pet",
+                          format_func=lambda i: f"{by_id[i]['pet_name'] or 'Unnamed'} - {by_id[i]['species'] or '?'} "
+                                                f"{by_id[i]['breed'] or ''} (pet {i})")
+    s = evaluate_with_store(by_id[pet_id], stored.get(pet_id), cfg=LIFE_CFG)
+    sig = s.signals
+
+    # --- current stage + transition ---
+    hero, ring_col = st.columns([3, 1], gap="medium")
+    with hero:
+        prev_note = {"event_store": "from the lifecycle event store",
+                     "inferred": f"inferred - stage {LIFE_CFG['lookback_days']} days ago",
+                     "none": "no earlier stage on record"}[s.previous_source]
+        trans = (f'<div class="trans"><span class="chip off" style="margin:0">{e(s.previous_stage)}</span>'
+                 f'<span class="arrow">&rarr;</span><span class="chip" style="margin:0">{e(s.current_stage)}</span>'
+                 f'<span style="font-size:.78rem;color:#6b7280;font-weight:500">{prev_note}</span></div>'
+                 if s.previous_stage else f'<div class="trans" style="font-size:.85rem">{prev_note}</div>')
+        event = ""
+        if s.event:
+            c = "#059669" if s.event.event_type == "STAGE_CHANGE" else "#db2777" if s.event.event_type == "NEW_PET" else "#4f46e5"
+            event = (f'<span class="pill" style="--c:{c};--bg:#fff">{EVENT_LABEL[s.event.event_type]}</span>')
+        nxt = (f'<div style="margin-top:10px;color:#374151">Next transition: <b>{e(s.next_stage)}</b> '
+               f'{_when(s.days_to_next_stage)} <span style="color:#6b7280">({e(s.next_stage_date)})</span></div>'
+               if s.next_stage else "")
+        age_note = (f' &middot; age stage {e(s.age_stage)}' if s.age_stage and s.age_stage != s.current_stage else "")
+        html(f'<div class="life"><div style="display:flex;justify-content:space-between;align-items:center">'
+             f'<span class="lbl">Current lifecycle stage</span>{event}</div>'
+             f'<div class="stage">{e(s.current_stage, "Unknown")}</div>'
+             f'<div style="color:#6b7280;font-size:.88rem">{e(s.pet_name, "Unnamed")} &middot; {e(sig.profile.species)}'
+             f' &middot; {e(sig.profile.breed)}'
+             + (f' &middot; {sig.profile.age_years:.1f} years' if sig.profile.age_years is not None else "")
+             + f'{age_note}</div>{trans}{nxt}</div>')
+    with ring_col, st.container(border=True):
+        html(ring(s.confidence * 100, "confidence"))
+
+    # --- journey timeline ---
+    if s.timeline:
+        html('<div class="sec">Lifecycle journey</div><div class="tl">' + "".join(
+            f'<div class="s {t.status}"><b>{e(t.stage)}</b><span>{e(t.start_date)} &rarr; {e(t.end_date, "")}'
+            f'</span></div>' for t in s.timeline) + '</div>')
+
+    # --- Signal Analyzer ---
+    p, o, b, sv, v = sig.profile, sig.ownership, sig.purchases, sig.services, sig.vet
+    mix = ""
+    if b.total:
+        mix = '<div class="mix">' + "".join(
+            f'<span style="width:{n / b.total * 100:.0f}%;background:{col}" title="{lbl}"></span>'
+            for n, col, lbl in ((b.young_lines, "#f472b6", "young"), (b.adult_lines, "#6366f1", "adult"),
+                                (b.senior_lines, "#f59e0b", "senior")) if n) + '</div>'
+    cards = [
+        ("Profile", f"{e(p.age_stage, 'Unknown')}" + (f" &middot; {p.age_years:.1f} yrs" if p.age_years is not None else ""),
+         f"Born {e(p.birth_date)} &middot; size {e(p.breed_size)}", True),
+        ("Ownership", (f"{o.days_owned} days in household" if o.days_owned is not None else "Ownership date unknown"),
+         f"Since {e(o.ownership_date)}" + (" &middot; adopted" if o.adopted else ""), True),
+        ("Purchases", e(b.purchase_stage, "No dominant stage") + (f" &middot; {b.purchase_share:.0%}" if b.purchase_share else ""),
+         f"{b.young_lines} young / {b.adult_lines} adult / {b.senior_lines} senior lines, last "
+         f"{LIFE_CFG['purchase_window_days']} days" + mix, True),
+        ("Services", f"{sv.grooming_lines} grooming &middot; {sv.training_lines} training",
+         f"{sv.puppy_grooming_lines} puppy grooming &middot; last visit {e(sv.last_service_date)}", True),
+        ("Vet activity", f"{v.vaccinations} vaccinations ({v.active_vaccinations} active)",
+         "Linked vet on file" if v.vet_linked else "No linked vet", True),
+        ("Browsing", "Not connected", "No browsing data source in bronze yet", sig.browsing_available),
+    ]
+    html('<div class="sec">Signal analyzer</div><div class="sigs">' + "".join(
+        f'<div class="sig{"" if on else " off"}"><div class="lbl">{t}</div><div class="v">{val}</div>'
+        f'<div class="d">{d}</div></div>' for t, val, d, on in cards) + '</div>')
+
+    # --- Lifecycle Stage Engine evidence + event store ---
+    left, right = st.columns(2, gap="large")
+    with left, st.container(border=True):
+        rows_html = ""
+        for ev in s.evidence:
+            col = SOURCE_COLOR[ev.source]
+            eff = (f'<span class="eff" style="color:{"#059669" if ev.effect > 0 else "#dc2626"}">'
+                   f'{ev.effect:+.2f}</span>' if ev.effect else '<span class="eff" style="color:#9ca3af">info</span>')
+            rows_html += (f'<div class="evrow"><span><span class="pill" style="--c:{col};--bg:#f9fafb">{ev.source}</span> '
+                          f'{e(ev.detail)}</span>{eff}</div>')
+        html('<div class="sec">How the stage was decided</div>' + rows_html)
+    with right, st.container(border=True):
+        mine = [x for x in events if int(x["pet_id"]) == pet_id]
+        html('<div class="sec">Lifecycle event store</div>')
+        if mine:
+            html("".join(
+                f'<div class="evrow"><span><b>{e(x["event_date"])}</b> &middot; {EVENT_LABEL.get(x["event_type"], e(x["event_type"]))}'
+                f': {e(x["reason"])}</span><span class="eff">{float(x["confidence"]):.0%}</span></div>' for x in mine))
+        else:
+            html('<div style="color:#6b7280;font-size:.9rem">No recorded events yet. The batch run '
+                 '(lifecycle_agent.run) records them; the stage above is computed live.</div>')
+            if s.event:
+                html(f'<div class="note" style="--c:#6366f1;margin-top:10px"><div class="lbl">Would be recorded now</div>'
+                     f'<div style="margin-top:4px">{EVENT_LABEL[s.event.event_type]}: {e(s.event.reason)} '
+                     f'({s.event.confidence:.0%})</div></div>')
+
+
 # ---------------- page ----------------
 
 html('<div class="hero"><h1>Pet Profile Enrichment</h1><p>Select a customer to see their pets, buying behaviour '
@@ -610,11 +773,13 @@ html(customer_card(customer))
 eid = int(customer["EID"])
 alerts = load_alerts(eid)
 behavior = load_behavior(eid)
-tab_profile, tab_behavior, tab_alerts, tab_recs = st.tabs(
-    [":material/pets: Profile", ":material/insights: Behavior",
+tab_profile, tab_life, tab_behavior, tab_alerts, tab_recs = st.tabs(
+    [":material/pets: Profile", ":material/timeline: Lifecycle", ":material/insights: Behavior",
      f":material/notifications: Transaction Alerts ({len(alerts)})", ":material/recommend: Recommendations"])
 with tab_profile:
     profile_tab(eid)
+with tab_life:
+    lifecycle_tab(eid)
 with tab_behavior:
     behavior_tab(behavior)
 with tab_recs:

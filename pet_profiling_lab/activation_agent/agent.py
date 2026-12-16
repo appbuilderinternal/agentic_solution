@@ -20,11 +20,11 @@ import logging
 import math
 from datetime import date
 
+from lifecycle_agent.models import stage_bounds
 from profiling import utils
 
 from .models import (CONDITIONS, CONTENT_LIBRARY, GENERIC_CONTENT, ITEM_LIFE_STAGE, MISSING_CATEGORY_MATCH,
-                     NON_MERCH_DEPTS, RX_KEYWORD, SENIOR_AGE_CAT, SENIOR_AGE_DOG, SENIOR_AGE_DOG_DEFAULT,
-                     STAGE_CHANGE_WINDOW_YEARS, ActivationPlan, BehaviorContext, Lifecycle, PersonalizedChoice,
+                     NON_MERCH_DEPTS, RX_KEYWORD, STAGE_CHANGE_WINDOW_YEARS, ActivationPlan, BehaviorContext, Lifecycle, PersonalizedChoice,
                      PetContext, Recommendation, RecommendationContext, as_list)
 
 log = logging.getLogger("activation_agent.agent")
@@ -75,7 +75,8 @@ def _date(v) -> date | None:
 # ---------------- Lifecycle Intelligence ----------------
 
 def lifecycle(species: str | None, birth_date, breed_size: str | None = None, as_of: date | None = None) -> Lifecycle:
-    """Stage from species + age (+ breed size for dogs), with confidence and upcoming stage changes."""
+    """Stage from species + age (+ breed size for dogs), with confidence and upcoming stage changes.
+    Stage thresholds come from lifecycle_agent.models (one source of truth)."""
     born = _date(birth_date)
     if not born:
         return Lifecycle(events=["Birth date unknown"])
@@ -83,23 +84,14 @@ def lifecycle(species: str | None, birth_date, breed_size: str | None = None, as
     if age < 0:
         return Lifecycle(events=["Birth date in the future"])
     sp = (species or "").strip().lower()
-    if sp == "dog":
-        senior_at = SENIOR_AGE_DOG.get((breed_size or "").upper(), SENIOR_AGE_DOG_DEFAULT)
-        bounds = [(1, "Puppy", "Young Adult"), (2, "Young Adult", "Adult"), (senior_at, "Adult", "Senior")]
-        conf = 0.9 if breed_size else 0.8
-    elif sp == "cat":
-        bounds = [(1, "Kitten", "Young Adult"), (3, "Young Adult", "Adult"), (SENIOR_AGE_CAT, "Adult", "Senior")]
-        conf = 0.9
-    else:
-        bounds, conf = [(1, "Young Adult", "Adult")], 0.6
+    conf = 0.9 if sp == "cat" or (sp == "dog" and breed_size) else 0.8 if sp == "dog" else 0.6
+    bounds = stage_bounds(species, breed_size)
     stage, events = None, []
-    for limit, before, after in bounds:
-        if age < limit:
-            stage = before
-            if limit - age <= STAGE_CHANGE_WINDOW_YEARS:
-                events.append(f"Approaching {after}")
-            break
-    stage = stage or bounds[-1][2]
+    for i, (start, name) in enumerate(bounds):
+        if age >= start:
+            stage = name
+            nxt = bounds[i + 1] if i + 1 < len(bounds) else None
+            events = [f"Approaching {nxt[1]}"] if nxt and nxt[0] - age <= STAGE_CHANGE_WINDOW_YEARS else []
     if sp == "dog" and not breed_size:
         events.append("Breed size unknown - senior age assumed 7")
     return Lifecycle(stage=stage, age_years=age, confidence=conf, events=events)

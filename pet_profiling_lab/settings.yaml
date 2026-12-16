@@ -42,6 +42,14 @@ transaction:                  # transaction-pattern (behavioural insights) agent
   high_value_amt: 1000        # lifetime spend that makes a lapse alert high severity
   min_cross_sell_likelihood: 0.5
 
+lifecycle:                    # lifecycle-intelligence agent - lifecycle_agent/
+  as_of_date: null            # null = today
+  new_pet_window_days: 90     # pets that joined the household this recently are "New Pet"
+  purchase_window_days: 180   # life-stage items bought in this window are a stage signal
+  purchase_min_share: 0.5     # dominant life stage must be at least this share of those lines
+  min_purchase_lines: 3
+  lookback_days: 365          # empty event store: previous stage = stage this many days ago
+
 activation:                   # predictive-activation (recommendation & personalization) agent - activation_agent/
   as_of_date: null            # null = today; drives pet age -> lifecycle stage
   products_per_pet: 3         # product recommendations per pet (one per category)

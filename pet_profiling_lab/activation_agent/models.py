@@ -8,11 +8,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-# ---------------- lifecycle rules (Lifecycle Intelligence) ----------------
+# ---------------- lifecycle (stage thresholds live in lifecycle_agent/models.py) ----------------
 
-SENIOR_AGE_DOG = {"LG": 6, "MD": 7, "SM": 8}   # breed_size code -> senior from this age (years)
-SENIOR_AGE_DOG_DEFAULT = 7
-SENIOR_AGE_CAT = 11
 STAGE_CHANGE_WINDOW_YEARS = 0.5                 # "approaching <next stage>" lifecycle change event
 
 # pet lifecycle stage -> item_master_vw.LIFE_STAGE_DESC
