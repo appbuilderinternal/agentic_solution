@@ -712,8 +712,8 @@ def lifecycle_tab(eid: int) -> None:
                 f'<div class="evrow"><span><b>{e(x["event_date"])}</b> &middot; {EVENT_LABEL.get(x["event_type"], e(x["event_type"]))}'
                 f': {e(x["reason"])}</span><span class="eff">{float(x["confidence"]):.0%}</span></div>' for x in mine))
         else:
-            html('<div style="color:#6b7280;font-size:.9rem">No recorded events yet. The batch run '
-                 '(lifecycle_agent.run) records them; the stage above is computed live.</div>')
+            html('<div style="color:#6b7280;font-size:.9rem">No recorded events yet. Events are saved '
+                 'when the lifecycle batch job runs; the stage above is computed live.</div>')
             if s.event:
                 html(f'<div class="note" style="--c:#6366f1;margin-top:10px"><div class="lbl">Would be recorded now</div>'
                      f'<div style="margin-top:4px">{EVENT_LABEL[s.event.event_type]}: {e(s.event.reason)} '
