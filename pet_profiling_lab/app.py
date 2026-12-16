@@ -91,10 +91,8 @@ def as_list(v) -> list:
     return json.loads(v) if isinstance(v, str) else (v or [])
 
 
-def behavior_section(eid: int) -> None:
-    """Transaction-pattern agent output: persona, behaviour metrics, opportunities and alerts."""
-    st.markdown("### Behaviour and alerts")
-    b = load_behavior(eid)
+def behavior_tab(b: dict | None) -> None:
+    """Behavior tab - transaction-pattern agent output: persona, metrics, opportunity, live insight."""
     if not b:
         st.info(f"No transactions for this customer in {TARGET}.customer_behavior.")
         return
@@ -116,16 +114,6 @@ def behavior_section(eid: int) -> None:
                     f"(likelihood {float(b['likelihood']):.0%}, rule-based)")
     st.info(f"Insight ({b['insight_source']}): {b['insight']}")
 
-    alerts = load_alerts(eid)
-    st.markdown(f"**Alerts ({len(alerts)})**")
-    show = {"high": st.error, "medium": st.warning, "low": st.info}
-    for a in alerts:
-        lk = f" - likelihood {float(a['likelihood']):.0%}" if a["likelihood"] else ""
-        show.get(a["severity"], st.info)(
-            f"**{a['title']}** ({a['severity']}{lk})  \n{a['detail']}  \nAction: {a['recommended_action']}")
-    if not alerts:
-        st.success("No open alerts for this customer.")
-
     if st.button("Generate live insight"):
         llm = get_llm()
         if not llm.enabled:
@@ -141,6 +129,21 @@ def behavior_section(eid: int) -> None:
                     st.error(f"Blocked by an AI Gateway guardrail: {e}")
                 except Exception as e:  # noqa: BLE001
                     st.error(f"Insight generation failed: {e}")
+
+
+def alerts_tab(alerts: list[dict]) -> None:
+    """Transaction Alerts tab - the customer's open alerts, most severe first."""
+    if not alerts:
+        st.success("No open alerts for this customer.")
+        return
+    s1, s2, s3 = st.columns(3)
+    for col, sev in ((s1, "high"), (s2, "medium"), (s3, "low")):
+        col.metric(f"{sev.capitalize()} severity", sum(a["severity"] == sev for a in alerts))
+    show = {"high": st.error, "medium": st.warning, "low": st.info}
+    for a in alerts:
+        lk = f" - likelihood {float(a['likelihood']):.0%}" if a["likelihood"] else ""
+        show.get(a["severity"], st.info)(
+            f"**{a['title']}** ({a['severity']}{lk})  \n{a['detail']}  \nAction: {a['recommended_action']}")
 
 
 def load_pet(pet_id: int) -> dict | None:
@@ -190,101 +193,69 @@ def save_proposal(pet_id: int, image: bytes, filename: str, result: dict) -> str
     return path
 
 
-# ---------------- page ----------------
+def profile_tab(eid: int) -> None:
+    """Profile tab - linked pets, completion, photo upload and enrichment."""
+    pets = load_customer_pets(eid)
+    st.markdown(f"**Linked pets ({len(pets)})**")
+    st.dataframe(
+        [{"pet id": p["pet_id"], "name": p["pet_name"], "species": p["species"], "breed": p["breed"],
+          "completion %": int(p["completion_score"]) if p["completion_score"] else None,
+          "missing": p["missing_attributes"], "status": p["status"]} for p in pets],
+        hide_index=True, use_container_width=True,
+        column_config={"completion %": st.column_config.ProgressColumn(min_value=0, max_value=100, format="%d%%")})
 
-st.title("Pet Profile Enrichment")
-st.caption("Select a customer, pick one of their pets, upload a photo, and let the vision model "
-           "fill the gaps in its profile.")
+    scored = {int(p["pet_id"]): p for p in pets if p["status"] == "Active"}
+    if not scored:
+        st.info("This customer has no active, scored pets to enrich.")
+        return
+    pet_id = st.selectbox(
+        "Pet to enrich", list(scored),
+        format_func=lambda i: f"{i} - {scored[i]['pet_name'] or 'Unnamed'} ({scored[i]['completion_score']}%)")
 
-if not WAREHOUSE_ID:
-    st.error("No SQL warehouse configured - add the `sql-warehouse` app resource or set app.warehouse_id "
-             "in settings.yaml.")
-    st.stop()
+    if st.session_state.get("pet_id") != pet_id:  # new pet selected -> reload and clear the old result
+        st.session_state.pet_id = pet_id
+        st.session_state.pet = load_pet(pet_id)
+        st.session_state.pop("result", None)
 
-# --- 1. customer (demo login: pick an email) ---
-emails = load_customer_emails()
-email = st.selectbox("Customer email", emails, index=None, placeholder="Select a customer email...")
-if not email:
-    st.stop()
+    row = st.session_state.get("pet")
+    if not row:
+        st.warning(f"Pet {pet_id} not found in {TARGET}.pet_profile_completeness.")
+        return
 
-customer = load_customer(email)
-if not customer:
-    st.warning(f"No CRM customer found for {email}.")
-    st.stop()
+    st.divider()
 
-st.subheader(f"{customer['FirstName'] or ''} {customer['LastName'] or ''}".strip() or email)
-d1, d2, d3, d4 = st.columns(4)
-d1.metric("Customer EID", customer["EID"])
-d2.metric("Loyalty number", customer["LoyaltyNbr"] or "-")
-d3.metric("Person ID", customer["PersonId"] or "-")
-d4.metric("Treats profile complete", "Yes" if customer["ProfileCompletedFlag"] == "true" else "No")
-st.caption(f"Gender: {customer['Gender'] or '-'} | Birth date: {customer['BirthDate'] or '-'} | "
-           f"Online profile: {customer['OnlineProfileFlag'] or '-'} | App user: {customer['MobileAppUserFlag'] or '-'}")
+    profile = to_profile(row)
+    left, right = st.columns(2, gap="large")
 
-behavior_section(int(customer["EID"]))
-st.divider()
+    with left:
+        st.subheader(f"{profile.name or 'Unnamed pet'} (pet {row['pet_id']})")
+        st.metric("Profile completion", f"{profile.completion}%")
+        st.progress(profile.completion / 100)
+        st.dataframe(attribute_table(profile), hide_index=True, use_container_width=True)
+        st.info(f"Next best question: {row['next_question'] or next_question_for(profile)[1] or 'Profile complete'}")
 
-# --- 2. linked pets and their completion ---
-pets = load_customer_pets(int(customer["EID"]))
-st.markdown(f"**Linked pets ({len(pets)})**")
-st.dataframe(
-    [{"pet id": p["pet_id"], "name": p["pet_name"], "species": p["species"], "breed": p["breed"],
-      "completion %": int(p["completion_score"]) if p["completion_score"] else None,
-      "missing": p["missing_attributes"], "status": p["status"]} for p in pets],
-    hide_index=True, use_container_width=True,
-    column_config={"completion %": st.column_config.ProgressColumn(min_value=0, max_value=100, format="%d%%")})
+    with right:
+        st.subheader("Upload a photo")
+        upload = st.file_uploader("Pet photo", type=["jpg", "jpeg", "png", "webp"])
+        if upload:
+            st.image(upload, width=320)
+            if st.button("Analyse photo", type="primary"):
+                llm = get_llm()
+                if not llm.enabled:
+                    st.error("LLM endpoint unavailable - check the serving endpoint resource.")
+                else:
+                    with st.spinner("Analysing photo..."):
+                        try:
+                            data_url = utils.bytes_to_data_url(upload.getvalue(), utils.mime_type(upload.name))
+                            st.session_state.result = enrich_from_image(llm, profile, data_url, ACCEPT)
+                        except utils.LLMBlocked as e:
+                            st.error(f"The photo was blocked by an AI Gateway guardrail: {e}")
+                        except Exception as e:  # noqa: BLE001 - show the reason instead of a stack trace
+                            st.error(f"Vision analysis failed: {e}")
 
-scored = {int(p["pet_id"]): p for p in pets if p["status"] == "Active"}
-if not scored:
-    st.info("This customer has no active, scored pets to enrich.")
-    st.stop()
-pet_id = st.selectbox(
-    "Pet to enrich", list(scored),
-    format_func=lambda i: f"{i} - {scored[i]['pet_name'] or 'Unnamed'} ({scored[i]['completion_score']}%)")
-
-if st.session_state.get("pet_id") != pet_id:  # new pet selected -> reload and clear the old result
-    st.session_state.pet_id = pet_id
-    st.session_state.pet = load_pet(pet_id)
-    st.session_state.pop("result", None)
-
-row = st.session_state.get("pet")
-if not row:
-    st.warning(f"Pet {pet_id} not found in {TARGET}.pet_profile_completeness.")
-    st.stop()
-
-st.divider()
-
-profile = to_profile(row)
-left, right = st.columns(2, gap="large")
-
-with left:
-    st.subheader(f"{profile.name or 'Unnamed pet'} (pet {row['pet_id']})")
-    st.metric("Profile completion", f"{profile.completion}%")
-    st.progress(profile.completion / 100)
-    st.dataframe(attribute_table(profile), hide_index=True, use_container_width=True)
-    st.info(f"Next best question: {row['next_question'] or next_question_for(profile)[1] or 'Profile complete'}")
-
-with right:
-    st.subheader("Upload a photo")
-    upload = st.file_uploader("Pet photo", type=["jpg", "jpeg", "png", "webp"])
-    if upload:
-        st.image(upload, width=320)
-        if st.button("Analyse photo", type="primary"):
-            llm = get_llm()
-            if not llm.enabled:
-                st.error("LLM endpoint unavailable - check the serving endpoint resource.")
-            else:
-                with st.spinner("Analysing photo..."):
-                    try:
-                        data_url = utils.bytes_to_data_url(upload.getvalue(), utils.mime_type(upload.name))
-                        st.session_state.result = enrich_from_image(llm, profile, data_url, ACCEPT)
-                    except utils.LLMBlocked as e:
-                        st.error(f"The photo was blocked by an AI Gateway guardrail: {e}")
-                    except Exception as e:  # noqa: BLE001 - show the reason instead of a stack trace
-                        st.error(f"Vision analysis failed: {e}")
-
-result = st.session_state.get("result")
-if result:
+    result = st.session_state.get("result")
+    if not result:
+        return
     st.divider()
     st.subheader("Enrichment result")
     r = result["reading"]
@@ -316,3 +287,48 @@ if result:
             st.success(f"Saved: photo at {path}, proposal row in {TARGET}.profile_enrichment_proposals.")
         except Exception as e:  # noqa: BLE001
             st.error(f"Save failed: {e}")
+
+
+# ---------------- page ----------------
+
+st.title("Pet Profile Enrichment")
+st.caption("Select a customer, pick one of their pets, upload a photo, and let the vision model "
+           "fill the gaps in its profile.")
+
+if not WAREHOUSE_ID:
+    st.error("No SQL warehouse configured - add the `sql-warehouse` app resource or set app.warehouse_id "
+             "in settings.yaml.")
+    st.stop()
+
+# --- 1. customer (demo login: pick an email) ---
+emails = load_customer_emails()
+email = st.selectbox("Customer email", emails, index=None, placeholder="Select a customer email...")
+if not email:
+    st.stop()
+
+customer = load_customer(email)
+if not customer:
+    st.warning(f"No CRM customer found for {email}.")
+    st.stop()
+
+st.subheader(f"{customer['FirstName'] or ''} {customer['LastName'] or ''}".strip() or email)
+d1, d2, d3, d4 = st.columns(4)
+d1.metric("Customer EID", customer["EID"])
+d2.metric("Loyalty number", customer["LoyaltyNbr"] or "-")
+d3.metric("Person ID", customer["PersonId"] or "-")
+d4.metric("Treats profile complete", "Yes" if customer["ProfileCompletedFlag"] == "true" else "No")
+st.caption(f"Gender: {customer['Gender'] or '-'} | Birth date: {customer['BirthDate'] or '-'} | "
+           f"Online profile: {customer['OnlineProfileFlag'] or '-'} | App user: {customer['MobileAppUserFlag'] or '-'}")
+
+# --- 2. one tab per agent output (profile tab returns early instead of st.stop(),
+#        so an empty pet list never hides the Behavior / Alerts tabs) ---
+eid = int(customer["EID"])
+alerts = load_alerts(eid)
+tab_profile, tab_behavior, tab_alerts = st.tabs(
+    ["Profile", "Behavior", f"Transaction Alerts ({len(alerts)})"])
+with tab_profile:
+    profile_tab(eid)
+with tab_behavior:
+    behavior_tab(load_behavior(eid))
+with tab_alerts:
+    alerts_tab(alerts)
